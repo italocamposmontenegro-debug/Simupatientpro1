@@ -1,0 +1,1489 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>SimuPatient Pro — CIF + Rúbrica</title>
+  <!-- Tailwind CDN (for prototyping; fine for GitHub Pages) -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <meta name="color-scheme" content="light"/>
+</head>
+<body class="min-h-screen bg-gradient-to-br from-gray-50 to-blue-50">
+  <div id="root"></div>
+
+  <!-- React / ReactDOM UMD + Babel for JSX in the browser -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script crossorigin src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <!-- App code -->
+  <script type="text/babel">
+    const { useEffect, useRef, useState } = React;
+
+    function PatientSimulatorPro() {
+      const [activeView, setActiveView] = useState('home');
+      const [patients, setPatients] = useState([]);
+      const [currentSession, setCurrentSession] = useState(null);
+      const [isListening, setIsListening] = useState(false);
+      const [transcript, setTranscript] = useState('');
+      const [conversation, setConversation] = useState([]);
+      const [evaluation, setEvaluation] = useState(null);
+      const [sessionMetrics, setSessionMetrics] = useState({
+        startTime: null,
+        questionCount: 0,
+        empathyMarkers: 0,
+        technicalTerms: 0,
+        activeListeningMarkers: 0
+      });
+
+      const recognitionRef = useRef(null);
+      const synthesisRef = useRef(null);
+
+      // Rúbrica profesional integrada
+      const PROFESSIONAL_RUBRIC = {
+        nombre: "Rúbrica de Evaluación de Desempeño en Simulación de Atención de Pacientes (IA–voz)",
+        dimensiones: [
+          {
+            id: "comunicacion",
+            nombre: "Comunicación terapéutica y rapport",
+            criterio: "Establece una relación empática con el paciente, mantiene contacto visual o auditivo apropiado y demuestra escucha activa.",
+            keywords: {
+              4: ["entiendo", "comprendo", "debe ser difícil", "me imagino", "valido", "importante para usted"],
+              3: ["gracias por compartir", "escucho", "continúe"],
+              2: ["bien", "vale", "ok"],
+              1: ["siguiente", "rápido"],
+              0: []
+            },
+            weight: 0.25
+          },
+          {
+            id: "exploracion",
+            nombre: "Exploración de antecedentes y motivo de consulta",
+            criterio: "Formula preguntas claras, pertinentes y progresivas, respetando el tiempo del paciente.",
+            keywords: {
+              4: ["cuándo comenzó", "qué síntomas", "antecedentes", "medicamentos", "alergias", "cirugías previas", "contexto familiar"],
+              3: ["dolor", "síntomas", "cuánto tiempo", "historial"],
+              2: ["qué le pasa", "dónde duele"],
+              1: ["algo más"],
+              0: []
+            },
+            weight: 0.25
+          },
+          {
+            id: "razonamiento",
+            nombre: "Organización y razonamiento clínico",
+            criterio: "Estructura su entrevista, identifica síntomas, posibles causas y orienta hipótesis iniciales.",
+            keywords: {
+              4: ["entonces si entiendo", "esto sugiere", "puede estar relacionado", "patrón", "progresión"],
+              3: ["parece que", "podría ser", "vamos a revisar"],
+              2: ["veamos", "entiendo"],
+              1: ["bien"],
+              0: []
+            },
+            weight: 0.20
+          },
+          {
+            id: "lenguaje",
+            nombre: "Lenguaje terapéutico y adaptación al paciente",
+            criterio: "Utiliza lenguaje claro, adaptado a edad, nivel educativo y contexto del paciente.",
+            keywords: {
+              4: ["en otras palabras", "es decir", "para que entienda mejor", "explicado de forma simple"],
+              3: ["me explico", "entiende"],
+              2: ["diagnóstico", "patología", "sintomatología"],
+              1: [],
+              0: []
+            },
+            weight: 0.15
+          },
+          {
+            id: "cierre",
+            nombre: "Cierre de la entrevista y contención emocional",
+            criterio: "Resume la información, valida emociones, ofrece plan de acción o próximo paso.",
+            keywords: {
+              4: ["resumiendo", "plan de acción", "próximos pasos", "vamos a", "seguimiento", "tranquilo"],
+              3: ["revisaremos", "veremos", "estaremos en contacto"],
+              2: ["bien", "gracias"],
+              1: ["eso es todo"],
+              0: []
+            },
+            weight: 0.15
+          }
+        ]
+      };
+
+      useEffect(() => {
+        const savedPatients = localStorage.getItem('patientsProCIF');
+        if (savedPatients) setPatients(JSON.parse(savedPatients));
+
+        // Reconocimiento de voz
+        if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
+          const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+          recognitionRef.current = new SpeechRecognition();
+          recognitionRef.current.continuous = false;
+          recognitionRef.current.interimResults = false;
+          recognitionRef.current.lang = 'es-ES';
+
+          recognitionRef.current.onresult = (event) => {
+            const text = event.results[0][0].transcript;
+            setTranscript(text);
+            handleUserSpeech(text);
+          };
+
+          recognitionRef.current.onerror = (event) => {
+            console.error('Error de reconocimiento:', event.error);
+            setIsListening(false);
+          };
+
+          recognitionRef.current.onend = () => {
+            setIsListening(false);
+          };
+        }
+
+        // Síntesis de voz
+        synthesisRef.current = window.speechSynthesis;
+      }, []);
+
+      const startListening = () => {
+        if (recognitionRef.current) {
+          setIsListening(true);
+          recognitionRef.current.start();
+        } else {
+          alert("Tu navegador no soporta reconocimiento de voz. Prueba en Chrome/Edge/Safari.");
+        }
+      };
+
+      const stopListening = () => {
+        if (recognitionRef.current) {
+          recognitionRef.current.stop();
+          setIsListening(false);
+        }
+      };
+
+      const speak = (text, patient) => {
+        if (synthesisRef.current) {
+          synthesisRef.current.cancel();
+          const utterance = new SpeechSynthesisUtterance(text);
+          utterance.lang = 'es-ES';
+
+          // Ajustar velocidad según déficits cognitivos
+          if (patient?.cif?.funcionesCorporales?.deficitsCognitivos?.velocidadProcesamiento === 'Lento') {
+            utterance.rate = 0.7;
+          } else if (patient?.cif?.funcionesCorporales?.deficitsNeuromotores?.disartria) {
+            utterance.rate = 0.6;
+          } else {
+            utterance.rate = 0.95;
+          }
+
+          synthesisRef.current.speak(utterance);
+        }
+      };
+
+      const analyzeConversationMetrics = (text, role) => {
+        if (role === 'doctor') {
+          const lowered = text.toLowerCase();
+          const empathyWords = ['entiendo', 'comprendo', 'difícil', 'preocupado', 'valido', 'importante'];
+          const technicalWords = ['diagnóstico', 'patología', 'sintomatología', 'etiología', 'prognosis'];
+          const listeningWords = ['escucho', 'continúe', 'cuénteme', 'explique'];
+
+          setSessionMetrics(prev => ({
+            ...prev,
+            questionCount: prev.questionCount + (lowered.includes('?') ? 1 : 0),
+            empathyMarkers: prev.empathyMarkers + empathyWords.filter(w => lowered.includes(w)).length,
+            technicalTerms: prev.technicalTerms + technicalWords.filter(w => lowered.includes(w)).length,
+            activeListeningMarkers: prev.activeListeningMarkers + listeningWords.filter(w => lowered.includes(w)).length
+          }));
+        }
+      };
+
+      const handleUserSpeech = (text) => {
+        if (!currentSession?.patient) return;
+        const newMessage = { role: 'doctor', content: text, timestamp: new Date() };
+        const updatedConversation = [...conversation, newMessage];
+        setConversation(updatedConversation);
+
+        analyzeConversationMetrics(text, 'doctor');
+
+        const response = generateIntelligentResponse(text, currentSession.patient, updatedConversation);
+        const patientMessage = { role: 'patient', content: response, timestamp: new Date() };
+        const next = [...updatedConversation, patientMessage];
+        setConversation(next);
+        speak(response, currentSession.patient);
+      };
+
+      const generateIntelligentResponse = (doctorInput, patient, history) => {
+        const input = (doctorInput || '').toLowerCase();
+        const cif = patient.cif || {};
+
+        // Simular déficits cognitivos
+        const cognitiveDelay = cif.funcionesCorporales?.deficitsCognitivos?.memoria === 'Deteriorada' ?
+          '... déjeme pensar... ' : '';
+
+        // Simular déficits de atención
+        const attentionIssue = cif.funcionesCorporales?.deficitsCognitivos?.atencion === 'Distraible';
+
+        // Contexto de saludo inicial
+        if (history.length <= 2 || input.includes('hola') || input.includes('buenos') || input.includes('buenas')) {
+          let greeting = \`\${cognitiveDelay}Hola doctor, soy \${patient.nombre}. \`;
+
+          if (cif.funcionesCorporales?.deficitsCognitivos?.orientacion === 'Desorientado') {
+            greeting += '¿Dónde estoy? ¿Qué día es hoy? ';
+          }
+
+          greeting += \`\${patient.motivoConsulta}\`;
+
+          if (cif.factoresPersonales?.estadoEmocional === 'Ansioso') {
+            greeting += '. Estoy muy preocupado, doctor.';
+          }
+
+          return greeting;
+        }
+
+        // Preguntas sobre dolor
+        if (input.includes('dolor') || input.includes('duele') || input.includes('molestia')) {
+          let response = \`\${cognitiveDelay}El dolor es de \${patient.sintomas?.intensidadDolor || '?'} /10. \`;
+
+          if (cif.funcionesCorporales?.deficitsSensoperceptivos?.dolor?.tipo) {
+            response += \`Es un dolor \${cif.funcionesCorporales.deficitsSensoperceptivos.dolor.tipo}. \`;
+          }
+
+          if (cif.funcionesCorporales?.deficitsSensoperceptivos?.dolor?.localizacion) {
+            response += \`Lo siento principalmente en \${cif.funcionesCorporales.deficitsSensoperceptivos.dolor.localizacion}.\`;
+          }
+
+          if (attentionIssue && Math.random() > 0.5) {
+            response += ' Perdone, ¿qué me preguntaba?';
+          }
+
+          return response;
+        }
+
+        // Preguntas temporales
+        if (input.includes('cuándo') || input.includes('cuando') || input.includes('empezó') || input.includes('comenzó')) {
+          let response = \`\${cognitiveDelay}\`;
+
+          if (cif.funcionesCorporales?.deficitsCognitivos?.memoria === 'Deteriorada') {
+            response += 'No recuerdo con exactitud... creo que fue ';
+          }
+
+          response += \`hace \${patient.sintomas?.inicio || 'un tiempo'}. \`;
+
+          if (patient.sintomas?.evolucion) {
+            response += \`\${patient.sintomas.evolucion}\`;
+          }
+
+          return response;
+        }
+
+        // Antecedentes médicos
+        if (input.includes('antecedente') || input.includes('enfermedad') || input.includes('padece')) {
+          let response = '';
+
+          if (cif.condicionesSalud?.diagnosticoPrincipal) {
+            response += \`Tengo \${cif.condicionesSalud.diagnosticoPrincipal}. \`;
+          }
+
+          if (cif.condicionesSalud?.comorbilidades?.length > 0) {
+            response += \`También padezco de \${cif.condicionesSalud.comorbilidades.join(', ')}. \`;
+          }
+
+          if (!response) {
+            response = 'No tengo antecedentes importantes de salud.';
+          }
+
+          return cognitiveDelay + response;
+        }
+
+        // Medicamentos
+        if (input.includes('medicamento') || input.includes('toma') || input.includes('medicina') || input.includes('tratamiento')) {
+          if (patient.medicamentosActuales && patient.medicamentosActuales.length > 0) {
+            return \`\${cognitiveDelay}Actualmente tomo \${patient.medicamentosActuales}.\${
+              cif.funcionesCorporales?.deficitsCognitivos?.memoria === 'Deteriorada' ? ' Aunque a veces se me olvida tomarlos.' : ''
+            }\`;
+          }
+          return 'No, no tomo ningún medicamento actualmente.';
+        }
+
+        // Funcionalidad y actividades
+        if (input.includes('actividad') || input.includes('hace') || input.includes('trabajo') || input.includes('día a día')) {
+          let response = '';
+
+          if (cif.actividadesParticipacion?.movilidad) {
+            response += \`Para moverme \${cif.actividadesParticipacion.movilidad}. \`;
+          }
+
+          if (cif.actividadesParticipacion?.autocuidado) {
+            response += \`En cuanto al autocuidado, \${cif.actividadesParticipacion.autocuidado}. \`;
+          }
+
+          if (cif.actividadesParticipacion?.trabajo) {
+            response += \`\${cif.actividadesParticipacion.trabajo}. \`;
+          }
+
+          if (cif.factoresAmbientales?.barreras?.length > 0) {
+            response += \`Me cuesta porque \${cif.factoresAmbientales.barreras.join(' y ')}.\`;
+          }
+
+          return cognitiveDelay + (response || 'Puedo hacer mis actividades con normalidad.');
+        }
+
+        // Contexto familiar y social
+        if (input.includes('familia') || input.includes('vive') || input.includes('apoyo') || input.includes('acompañ')) {
+          let response = '';
+
+          if (cif.factoresPersonales?.situacionFamiliar) {
+            response += \`\${cif.factoresPersonales.situacionFamiliar}. \`;
+          }
+
+          if (cif.factoresAmbientales?.apoyos?.length > 0) {
+            response += \`Cuento con \${cif.factoresAmbientales.apoyos.join(' y ')}.\`;
+          } else {
+            response += 'No tengo mucho apoyo familiar.';
+          }
+
+          return cognitiveDelay + response;
+        }
+
+        // Preocupaciones emocionales
+        if (input.includes('preocupa') || input.includes('miedo') || input.includes('siente') || input.includes('emocion')) {
+          let response = '';
+
+          if (cif.factoresPersonales?.estadoEmocional) {
+            const emociones = {
+              'Ansioso': 'Estoy muy ansioso, no puedo dejar de pensar en esto',
+              'Deprimido': 'Me siento muy triste, sin ganas de nada',
+              'Irritable': 'Estoy irritable, todo me molesta',
+              'Estable': 'Me siento bien emocionalmente, aunque preocupado'
+            };
+            response = emociones[cif.factoresPersonales.estadoEmocional] || 'No sé cómo me siento exactamente';
+          }
+
+          if (patient.preocupaciones) {
+            response += \`. \${patient.preocupaciones}\`;
+          }
+
+          return cognitiveDelay + response;
+        }
+
+        // Déficits sensoriales
+        if (input.includes('ve') || input.includes('oye') || input.includes('escucha') || input.includes('vista') || input.includes('oído')) {
+          if (cif.funcionesCorporales?.deficitsSensoperceptivos?.vision) {
+            return \`\${cognitiveDelay}Tengo problemas de visión: \${cif.funcionesCorporales.deficitsSensoperceptivos.vision}.\`;
+          }
+          if (cif.funcionesCorporales?.deficitsSensoperceptivos?.audicion) {
+            return '¿Qué dice doctor? No le escucho bien, tengo problemas de audición.';
+          }
+          return 'Veo y oigo bien.';
+        }
+
+        // Respuestas genéricas contextuales
+        const genericResponses = [
+          \`\${cognitiveDelay}Sí, exactamente.\`,
+          'No, no creo.',
+          attentionIssue ? 'Disculpe, ¿me puede repetir?' : 'Podría ser.',
+          \`Como le comenté, \${(patient.motivoConsulta || '').toLowerCase()}\`,
+          cif.funcionesCorporales?.deficitsCognitivos?.memoria === 'Deteriorada' ?
+            'No estoy seguro, no recuerdo bien.' : 'No estoy seguro de eso.',
+          'Eso mismo me pregunto yo, doctor.'
+        ];
+
+        return genericResponses[Math.floor(Math.random() * genericResponses.length)];
+      };
+
+      const getFeedbackForLevel = (score, criterio) => {
+        const feedbacks = {
+          4: 'Excelente desempeño. Demuestra dominio completo de esta competencia.',
+          3: 'Buen desempeño. Cumple con los estándares esperados.',
+          2: 'Desempeño básico. Requiere mejorar en consistencia y profundidad.',
+          1: 'Desempeño insuficiente. Necesita desarrollar esta competencia significativamente.',
+          0: 'No evidencia esta competencia. Requiere formación guiada.'
+        };
+        return feedbacks[score] || '';
+      };
+
+      const calculateProfessionalEvaluation = (conv) => {
+        const doctorMessages = conv.filter(m => m.role === 'doctor');
+        const allDoctorText = doctorMessages.map(m => (m.content || '').toLowerCase()).join(' ');
+
+        const dimensionScores = PROFESSIONAL_RUBRIC.dimensiones.map(dimension => {
+          let score = 0;
+          let matchedLevel = 0;
+
+          // Evaluar de nivel 4 a 0
+          for (let level = 4; level >= 0; level--) {
+            const keywords = dimension.keywords[level] || [];
+            const matches = keywords.filter(keyword =>
+              allDoctorText.includes((keyword || '').toLowerCase())
+            ).length;
+
+            if (keywords.length === 0) continue;
+
+            if (matches >= Math.ceil(keywords.length * 0.4) && matchedLevel === 0) {
+              score = level;
+              matchedLevel = level;
+              break;
+            }
+          }
+
+          // Ajustes basados en métricas
+          if (dimension.id === 'comunicacion' && sessionMetrics.empathyMarkers >= 3) {
+            score = Math.min(4, score + 1);
+          }
+          if (dimension.id === 'lenguaje' && sessionMetrics.technicalTerms > 5) {
+            score = Math.max(0, score - 1);
+          }
+          if (dimension.id === 'exploracion' && sessionMetrics.questionCount < 5) {
+            score = Math.max(0, score - 1);
+          }
+
+          return {
+            dimension: dimension.nombre,
+            score: score,
+            maxScore: 4,
+            weight: dimension.weight,
+            feedback: getFeedbackForLevel(score, dimension.criterio)
+          };
+        });
+
+        const totalScore = dimensionScores.reduce((sum, d) => sum + (d.score * d.weight * 20), 0);
+
+        let nivel = 'Insuficiente';
+        if (totalScore >= 18) nivel = 'Excelente';
+        else if (totalScore >= 14) nivel = 'Adecuado';
+        else if (totalScore >= 10) nivel = 'Básico';
+
+        return {
+          dimensionScores,
+          totalScore: totalScore.toFixed(1),
+          maxScore: 20,
+          nivel,
+          metrics: sessionMetrics,
+          conversationLength: conv.length,
+          duration: sessionMetrics.startTime ?
+            Math.round((new Date() - sessionMetrics.startTime) / 1000 / 60) : 0
+        };
+      };
+
+      // ----- Subcomponentes -----
+      const PatientFormCIF = () => {
+        const [formData, setFormData] = useState({
+          // Datos básicos
+          nombre: '',
+          edad: '',
+          genero: '',
+          motivoConsulta: '',
+          // Síntomas
+          sintomas: { inicio: '', duracion: '', intensidadDolor: '', evolucion: '' },
+          // CIF
+          cif: {
+            funcionesCorporales: {
+              deficitsCognitivos: {
+                memoria: '',
+                atencion: '',
+                orientacion: '',
+                velocidadProcesamiento: '',
+                funcionesEjecutivas: ''
+              },
+              deficitsNeuromotores: {
+                tonoMuscular: '',
+                fuerzaMuscular: '',
+                coordinacion: '',
+                equilibrio: '',
+                marcha: '',
+                disartria: false
+              },
+              deficitsSensoperceptivos: {
+                vision: '',
+                audicion: '',
+                dolor: { tipo: '', localizacion: '', irradiacion: '' },
+                sensibilidadTactil: ''
+              }
+            },
+            estructurasCorporales: {
+              sistemaNervioso: '',
+              sistemaMusculoesqueletico: '',
+              otrasEstructuras: ''
+            },
+            actividadesParticipacion: {
+              movilidad: '',
+              autocuidado: '',
+              vidaDomestica: '',
+              trabajo: '',
+              interaccionesSociales: ''
+            },
+            factoresAmbientales: {
+              apoyos: [],
+              barreras: [],
+              productos: '',
+              serviciosSalud: ''
+            },
+            factoresPersonales: {
+              nivelEducativo: '',
+              ocupacion: '',
+              situacionFamiliar: '',
+              estadoEmocional: '',
+              creencias: ''
+            },
+            condicionesSalud: {
+              diagnosticoPrincipal: '',
+              comorbilidades: [],
+              cirugiasPrevias: ''
+            }
+          },
+          medicamentosActuales: '',
+          alergias: '',
+          preocupaciones: ''
+        });
+
+        const handleNestedChange = (path, value) => {
+          const keys = path.split('.');
+          setFormData(prev => {
+            const newData = structuredClone(prev);
+            let current = newData;
+            for (let i = 0; i < keys.length - 1; i++) {
+              const k = keys[i];
+              current[k] = { ...(current[k] ?? {}) };
+              current = current[k];
+            }
+            current[keys[keys.length - 1]] = value;
+            return newData;
+          });
+        };
+
+        const handleArrayChange = (path, value, index = null) => {
+          const keys = path.split('.');
+          setFormData(prev => {
+            const newData = structuredClone(prev);
+            let current = newData;
+            for (let i = 0; i < keys.length - 1; i++) {
+              const k = keys[i];
+              current[k] = { ...(current[k] ?? {}) };
+              current = current[k];
+            }
+            const lastKey = keys[keys.length - 1];
+            if (index !== null) {
+              current[lastKey] = [...(current[lastKey] || [])];
+              current[lastKey][index] = value;
+            } else {
+              current[lastKey] = value.split(',').map(v => v.trim()).filter(Boolean);
+            }
+            return newData;
+          });
+        };
+
+        const handleSubmit = (e) => {
+          e.preventDefault();
+          const newPatient = { ...formData, id: Date.now() };
+          const updated = [...patients, newPatient];
+          setPatients(updated);
+          localStorage.setItem('patientsProCIF', JSON.stringify(updated));
+          setActiveView('home');
+        };
+
+        return (
+          <div className="max-w-4xl mx-auto p-4">
+            <h2 className="text-2xl font-bold mb-6 flex items-center gap-2">
+              <span>🧑‍⚕️</span>
+              Crear Perfil de Paciente (Modelo CIF)
+            </h2>
+
+            <form onSubmit={handleSubmit} className="space-y-6">
+              {/* DATOS BÁSICOS */}
+              <div className="bg-white border-2 border-blue-200 rounded-lg p-6">
+                <h3 className="text-lg font-bold mb-4 text-blue-800">📋 Datos Básicos</h3>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <input
+                    type="text"
+                    placeholder="Nombre del paciente"
+                    className="border rounded px-3 py-2"
+                    value={formData.nombre}
+                    onChange={(e) => setFormData({ ...formData, nombre: e.target.value })}
+                    required
+                  />
+                  <input
+                    type="number"
+                    placeholder="Edad"
+                    className="border rounded px-3 py-2"
+                    value={formData.edad}
+                    onChange={(e) => setFormData({ ...formData, edad: e.target.value })}
+                    required
+                  />
+                  <select
+                    className="border rounded px-3 py-2"
+                    value={formData.genero}
+                    onChange={(e) => setFormData({ ...formData, genero: e.target.value })}
+                    required
+                  >
+                    <option value="">Género</option>
+                    <option value="Masculino">Masculino</option>
+                    <option value="Femenino">Femenino</option>
+                    <option value="No binario">No binario</option>
+                  </select>
+                </div>
+
+                <textarea
+                  placeholder="Motivo de consulta principal"
+                  className="w-full border rounded px-3 py-2 mt-4"
+                  rows="2"
+                  value={formData.motivoConsulta}
+                  onChange={(e) => setFormData({ ...formData, motivoConsulta: e.target.value })}
+                  required
+                />
+              </div>
+
+              {/* SÍNTOMAS */}
+              <div className="bg-white border-2 border-red-200 rounded-lg p-6">
+                <h3 className="text-lg font-bold mb-4 text-red-800">🩺 Síntomas Actuales</h3>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <input
+                    type="text"
+                    placeholder="Inicio (ej: hace 3 días)"
+                    className="border rounded px-3 py-2"
+                    value={formData.sintomas.inicio}
+                    onChange={(e) => handleNestedChange('sintomas.inicio', e.target.value)}
+                  />
+                  <input
+                    type="text"
+                    placeholder="Duración (ej: intermitente, continuo)"
+                    className="border rounded px-3 py-2"
+                    value={formData.sintomas.duracion}
+                    onChange={(e) => handleNestedChange('sintomas.duracion', e.target.value)}
+                  />
+                  <input
+                    type="number"
+                    placeholder="Intensidad dolor (0-10)"
+                    min="0"
+                    max="10"
+                    className="border rounded px-3 py-2"
+                    value={formData.sintomas.intensidadDolor}
+                    onChange={(e) => handleNestedChange('sintomas.intensidadDolor', e.target.value)}
+                  />
+                  <input
+                    type="text"
+                    placeholder="Evolución del cuadro"
+                    className="border rounded px-3 py-2"
+                    value={formData.sintomas.evolucion}
+                    onChange={(e) => handleNestedChange('sintomas.evolucion', e.target.value)}
+                  />
+                </div>
+              </div>
+
+              {/* FUNCIONES COGNITIVAS */}
+              <div className="bg-white border-2 border-purple-200 rounded-lg p-6">
+                <h3 className="text-lg font-bold mb-4 text-purple-800">🧠 Funciones Cognitivas</h3>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <select className="border rounded px-3 py-2"
+                          value={formData.cif.funcionesCorporales.deficitsCognitivos.memoria}
+                          onChange={(e) => handleNestedChange('cif.funcionesCorporales.deficitsCognitivos.memoria', e.target.value)}>
+                    <option value="">Memoria</option>
+                    <option value="Normal">Normal</option>
+                    <option value="Leve deterioro">Leve deterioro</option>
+                    <option value="Deteriorada">Deteriorada</option>
+                    <option value="Severamente afectada">Severamente afectada</option>
+                  </select>
+                  <select className="border rounded px-3 py-2"
+                          value={formData.cif.funcionesCorporales.deficitsCognitivos.atencion}
+                          onChange={(e) => handleNestedChange('cif.funcionesCorporales.deficitsCognitivos.atencion', e.target.value)}>
+                    <option value="">Atención</option>
+                    <option value="Concentrado">Concentrado</option>
+                    <option value="Distraible">Distraible</option>
+                    <option value="Muy disperso">Muy disperso</option>
+                  </select>
+                  <select className="border rounded px-3 py-2"
+                          value={formData.cif.funcionesCorporales.deficitsCognitivos.orientacion}
+                          onChange={(e) => handleNestedChange('cif.funcionesCorporales.deficitsCognitivos.orientacion', e.target.value)}>
+                    <option value="">Orientación</option>
+                    <option value="Orientado">Orientado (persona, tiempo, espacio)</option>
+                    <option value="Parcialmente desorientado">Parcialmente desorientado</option>
+                    <option value="Desorientado">Desorientado</option>
+                  </select>
+                  <select className="border rounded px-3 py-2"
+                          value={formData.cif.funcionesCorporales.deficitsCognitivos.velocidadProcesamiento}
+                          onChange={(e) => handleNestedChange('cif.funcionesCorporales.deficitsCognitivos.velocidadProcesamiento', e.target.value)}>
+                    <option value="">Velocidad de Procesamiento</option>
+                    <option value="Normal">Normal</option>
+                    <option value="Lento">Lento</option>
+                    <option value="Muy lento">Muy lento</option>
+                  </select>
+                  <select className="border rounded px-3 py-2"
+                          value={formData.cif.funcionesCorporales.deficitsCognitivos.funcionesEjecutivas}
+                          onChange={(e) => handleNestedChange('cif.funcionesCorporales.deficitsCognitivos.funcionesEjecutivas', e.target.value)}>
+                    <option value="">Funciones Ejecutivas</option>
+                    <option value="Preservadas">Preservadas</option>
+                    <option value="Afectadas">Afectadas (planificación, toma de decisiones)</option>
+                    <option value="Severamente afectadas">Severamente afectadas</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* FUNCIONES NEUROMOTORAS */}
+              <div className="bg-white border-2 border-green-200 rounded-lg p-6">
+                <h3 className="text-lg font-bold mb-4 text-green-800">🦵 Funciones Neuromotoras</h3>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <select className="border rounded px-3 py-2"
+                          value={formData.cif.funcionesCorporales.deficitsNeuromotores.tonoMuscular}
+                          onChange={(e) => handleNestedChange('cif.funcionesCorporales.deficitsNeuromotores.tonoMuscular', e.target.value)}>
+                    <option value="">Tono Muscular</option>
+                    <option value="Normal">Normal</option>
+                    <option value="Hipotonía">Hipotonía</option>
+                    <option value="Hipertonía">Hipertonía</option>
+                    <option value="Espasticidad">Espasticidad</option>
+                  </select>
+                  <select className="border rounded px-3 py-2"
+                          value={formData.cif.funcionesCorporales.deficitsNeuromotores.fuerzaMuscular}
+                          onChange={(e) => handleNestedChange('cif.funcionesCorporales.deficitsNeuromotores.fuerzaMuscular', e.target.value)}>
+                    <option value="">Fuerza Muscular</option>
+                    <option value="Normal">Normal (5/5)</option>
+                    <option value="Leve debilidad">Leve debilidad (4/5)</option>
+                    <option value="Debilidad moderada">Debilidad moderada (3/5)</option>
+                    <option value="Debilidad severa">Debilidad severa (≤2/5)</option>
+                  </select>
+                  <select className="border rounded px-3 py-2"
+                          value={formData.cif.funcionesCorporales.deficitsNeuromotores.coordinacion}
+                          onChange={(e) => handleNestedChange('cif.funcionesCorporales.deficitsNeuromotores.coordinacion', e.target.value)}>
+                    <option value="">Coordinación</option>
+                    <option value="Adecuada">Adecuada</option>
+                    <option value="Dismetría leve">Dismetría leve</option>
+                    <option value="Ataxia">Ataxia</option>
+                  </select>
+                  <select className="border rounded px-3 py-2"
+                          value={formData.cif.funcionesCorporales.deficitsNeuromotores.equilibrio}
+                          onChange={(e) => handleNestedChange('cif.funcionesCorporales.deficitsNeuromotores.equilibrio', e.target.value)}>
+                    <option value="">Equilibrio</option>
+                    <option value="Estable">Estable</option>
+                    <option value="Inestable">Inestable</option>
+                    <option value="Requiere apoyo">Requiere apoyo</option>
+                  </select>
+                  <select className="border rounded px-3 py-2"
+                          value={formData.cif.funcionesCorporales.deficitsNeuromotores.marcha}
+                          onChange={(e) => handleNestedChange('cif.funcionesCorporales.deficitsNeuromotores.marcha', e.target.value)}>
+                    <option value="">Marcha</option>
+                    <option value="Normal">Normal</option>
+                    <option value="Claudicante">Claudicante</option>
+                    <option value="Atáxica">Atáxica</option>
+                    <option value="Con ayuda técnica">Con ayuda técnica</option>
+                    <option value="Silla de ruedas">Silla de ruedas</option>
+                  </select>
+                  <label className="flex items-center gap-2 border rounded px-3 py-2">
+                    <input
+                      type="checkbox"
+                      checked={formData.cif.funcionesCorporales.deficitsNeuromotores.disartria}
+                      onChange={(e) => handleNestedChange('cif.funcionesCorporales.deficitsNeuromotores.disartria', e.target.checked)}
+                    />
+                    <span>Disartria (dificultad del habla)</span>
+                  </label>
+                </div>
+              </div>
+
+              {/* DÉFICITS SENSOPERCEPTIVOS */}
+              <div className="bg-white border-2 border-orange-200 rounded-lg p-6">
+                <h3 className="text-lg font-bold mb-4 text-orange-800">👁️‍🗨️ Funciones Sensoperceptivas</h3>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <select className="border rounded px-3 py-2"
+                          value={formData.cif.funcionesCorporales.deficitsSensoperceptivos.vision}
+                          onChange={(e) => handleNestedChange('cif.funcionesCorporales.deficitsSensoperceptivos.vision', e.target.value)}>
+                    <option value="">Visión</option>
+                    <option value="Normal">Normal</option>
+                    <option value="Presbicia">Presbicia (usa lentes)</option>
+                    <option value="Baja visión">Baja visión</option>
+                    <option value="Ceguera parcial">Ceguera parcial</option>
+                    <option value="Ceguera total">Ceguera total</option>
+                  </select>
+                  <select className="border rounded px-3 py-2"
+                          value={formData.cif.funcionesCorporales.deficitsSensoperceptivos.audicion}
+                          onChange={(e) => handleNestedChange('cif.funcionesCorporales.deficitsSensoperceptivos.audicion', e.target.value)}>
+                    <option value="">Audición</option>
+                    <option value="Normal">Normal</option>
+                    <option value="Hipoacusia leve">Hipoacusia leve</option>
+                    <option value="Hipoacusia moderada">Hipoacusia moderada (usa audífono)</option>
+                    <option value="Hipoacusia severa">Hipoacusia severa</option>
+                    <option value="Sordera">Sordera</option>
+                  </select>
+                  <select className="border rounded px-3 py-2"
+                          value={formData.cif.funcionesCorporales.deficitsSensoperceptivos.dolor.tipo}
+                          onChange={(e) => handleNestedChange('cif.funcionesCorporales.deficitsSensoperceptivos.dolor.tipo', e.target.value)}>
+                    <option value="">Tipo de Dolor</option>
+                    <option value="punzante">Punzante</option>
+                    <option value="opresivo">Opresivo</option>
+                    <option value="quemante">Quemante</option>
+                    <option value="cólico">Cólico</option>
+                    <option value="sordo">Sordo</option>
+                  </select>
+                  <input
+                    type="text"
+                    placeholder="Localización del dolor"
+                    className="border rounded px-3 py-2"
+                    value={formData.cif.funcionesCorporales.deficitsSensoperceptivos.dolor.localizacion}
+                    onChange={(e) => handleNestedChange('cif.funcionesCorporales.deficitsSensoperceptivos.dolor.localizacion', e.target.value)}
+                  />
+                  <input
+                    type="text"
+                    placeholder="Irradiación del dolor (si aplica)"
+                    className="border rounded px-3 py-2"
+                    value={formData.cif.funcionesCorporales.deficitsSensoperceptivos.dolor.irradiacion}
+                    onChange={(e) => handleNestedChange('cif.funcionesCorporales.deficitsSensoperceptivos.dolor.irradiacion', e.target.value)}
+                  />
+                  <select className="border rounded px-3 py-2"
+                          value={formData.cif.funcionesCorporales.deficitsSensoperceptivos.sensibilidadTactil}
+                          onChange={(e) => handleNestedChange('cif.funcionesCorporales.deficitsSensoperceptivos.sensibilidadTactil', e.target.value)}>
+                    <option value="">Sensibilidad Táctil</option>
+                    <option value="Normal">Normal</option>
+                    <option value="Hipoestesia">Hipoestesia</option>
+                    <option value="Hiperestesia">Hiperestesia</option>
+                    <option value="Parestesias">Parestesias</option>
+                  </select>
+                </div>
+              </div>
+
+              {/* ACTIVIDADES Y PARTICIPACIÓN */}
+              <div className="bg-white border-2 border-teal-200 rounded-lg p-6">
+                <h3 className="text-lg font-bold mb-4 text-teal-800">👥 Actividades y Participación</h3>
+                <div className="space-y-3">
+                  <input type="text" className="w-full border rounded px-3 py-2"
+                         placeholder="Movilidad (ej: camino con dificultad, uso silla de ruedas)"
+                         value={formData.cif.actividadesParticipacion.movilidad}
+                         onChange={(e) => handleNestedChange('cif.actividadesParticipacion.movilidad', e.target.value)} />
+                  <input type="text" className="w-full border rounded px-3 py-2"
+                         placeholder="Autocuidado (ej: necesito ayuda para bañarme, soy independiente)"
+                         value={formData.cif.actividadesParticipacion.autocuidado}
+                         onChange={(e) => handleNestedChange('cif.actividadesParticipacion.autocuidado', e.target.value)} />
+                  <input type="text" className="w-full border rounded px-3 py-2"
+                         placeholder="Vida doméstica (ej: puedo cocinar, necesito ayuda con limpieza)"
+                         value={formData.cif.actividadesParticipacion.vidaDomestica}
+                         onChange={(e) => handleNestedChange('cif.actividadesParticipacion.vidaDomestica', e.target.value)} />
+                  <input type="text" className="w-full border rounded px-3 py-2"
+                         placeholder="Trabajo/estudio (ej: trabajo medio tiempo, estudiante, jubilado)"
+                         value={formData.cif.actividadesParticipacion.trabajo}
+                         onChange={(e) => handleNestedChange('cif.actividadesParticipacion.trabajo', e.target.value)} />
+                  <input type="text" className="w-full border rounded px-3 py-2"
+                         placeholder="Interacciones sociales (ej: salgo con amigos, me aíslo)"
+                         value={formData.cif.actividadesParticipacion.interaccionesSociales}
+                         onChange={(e) => handleNestedChange('cif.actividadesParticipacion.interaccionesSociales', e.target.value)} />
+                </div>
+              </div>
+
+              {/* FACTORES AMBIENTALES */}
+              <div className="bg-white border-2 border-indigo-200 rounded-lg p-6">
+                <h3 className="text-lg font-bold mb-4 text-indigo-800">🏠 Factores Ambientales</h3>
+                <div className="space-y-3">
+                  <input type="text" className="w-full border rounded px-3 py-2"
+                         placeholder="Apoyos (separados por coma: familia, cuidador, seguro)"
+                         value={formData.cif.factoresAmbientales.apoyos.join(', ')}
+                         onChange={(e) => handleArrayChange('cif.factoresAmbientales.apoyos', e.target.value)} />
+                  <input type="text" className="w-full border rounded px-3 py-2"
+                         placeholder="Barreras (separados por coma: escaleras, falta de dinero, vive solo)"
+                         value={formData.cif.factoresAmbientales.barreras.join(', ')}
+                         onChange={(e) => handleArrayChange('cif.factoresAmbientales.barreras', e.target.value)} />
+                  <input type="text" className="w-full border rounded px-3 py-2"
+                         placeholder="Productos de apoyo (bastón, lentes, audífono, silla de ruedas)"
+                         value={formData.cif.factoresAmbientales.productos}
+                         onChange={(e) => handleNestedChange('cif.factoresAmbientales.productos', e.target.value)} />
+                  <input type="text" className="w-full border rounded px-3 py-2"
+                         placeholder="Acceso a servicios de salud (tiene seguro, hospital cercano)"
+                         value={formData.cif.factoresAmbientales.serviciosSalud}
+                         onChange={(e) => handleNestedChange('cif.factoresAmbientales.serviciosSalud', e.target.value)} />
+                </div>
+              </div>
+
+              {/* FACTORES PERSONALES */}
+              <div className="bg-white border-2 border-pink-200 rounded-lg p-6">
+                <h3 className="text-lg font-bold mb-4 text-pink-800">👤 Factores Personales</h3>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <select className="border rounded px-3 py-2"
+                          value={formData.cif.factoresPersonales.nivelEducativo}
+                          onChange={(e) => handleNestedChange('cif.factoresPersonales.nivelEducativo', e.target.value)}>
+                    <option value="">Nivel Educativo</option>
+                    <option value="Sin estudios">Sin estudios</option>
+                    <option value="Primaria">Primaria</option>
+                    <option value="Secundaria">Secundaria</option>
+                    <option value="Técnico">Técnico</option>
+                    <option value="Universidad">Universidad</option>
+                    <option value="Posgrado">Posgrado</option>
+                  </select>
+                  <input type="text" className="border rounded px-3 py-2" placeholder="Ocupación actual o previa"
+                         value={formData.cif.factoresPersonales.ocupacion}
+                         onChange={(e) => handleNestedChange('cif.factoresPersonales.ocupacion', e.target.value)} />
+                  <input type="text" className="border rounded px-3 py-2" placeholder="Situación familiar"
+                         value={formData.cif.factoresPersonales.situacionFamiliar}
+                         onChange={(e) => handleNestedChange('cif.factoresPersonales.situacionFamiliar', e.target.value)} />
+                  <select className="border rounded px-3 py-2"
+                          value={formData.cif.factoresPersonales.estadoEmocional}
+                          onChange={(e) => handleNestedChange('cif.factoresPersonales.estadoEmocional', e.target.value)}>
+                    <option value="">Estado Emocional</option>
+                    <option value="Estable">Estable</option>
+                    <option value="Ansioso">Ansioso</option>
+                    <option value="Deprimido">Deprimido</option>
+                    <option value="Irritable">Irritable</option>
+                  </select>
+                  <input type="text" className="border rounded px-3 py-2 md:col-span-2"
+                         placeholder="Creencias/valores relevantes"
+                         value={formData.cif.factoresPersonales.creencias}
+                         onChange={(e) => handleNestedChange('cif.factoresPersonales.creencias', e.target.value)} />
+                </div>
+              </div>
+
+              {/* CONDICIONES DE SALUD */}
+              <div className="bg-white border-2 border-red-200 rounded-lg p-6">
+                <h3 className="text-lg font-bold mb-4 text-red-800">📄 Condiciones de Salud</h3>
+                <div className="space-y-3">
+                  <input type="text" className="w-full border rounded px-3 py-2"
+                         placeholder="Diagnóstico principal"
+                         value={formData.cif.condicionesSalud.diagnosticoPrincipal}
+                         onChange={(e) => handleNestedChange('cif.condicionesSalud.diagnosticoPrincipal', e.target.value)} />
+                  <input type="text" className="w-full border rounded px-3 py-2"
+                         placeholder="Comorbilidades (separadas por coma)"
+                         value={formData.cif.condicionesSalud.comorbilidades.join(', ')}
+                         onChange={(e) => handleArrayChange('cif.condicionesSalud.comorbilidades', e.target.value)} />
+                  <input type="text" className="w-full border rounded px-3 py-2"
+                         placeholder="Cirugías previas"
+                         value={formData.cif.condicionesSalud.cirugiasPrevias}
+                         onChange={(e) => handleNestedChange('cif.condicionesSalud.cirugiasPrevias', e.target.value)} />
+                </div>
+              </div>
+
+              {/* MEDICAMENTOS Y OTROS */}
+              <div className="bg-white border-2 border-gray-200 rounded-lg p-6">
+                <h3 className="text-lg font-bold mb-4">💊 Medicamentos y Alergias</h3>
+                <div className="space-y-3">
+                  <input type="text" className="w-full border rounded px-3 py-2"
+                         placeholder="Medicamentos actuales"
+                         value={formData.medicamentosActuales}
+                         onChange={(e) => setFormData({ ...formData, medicamentosActuales: e.target.value })} />
+                  <input type="text" className="w-full border rounded px-3 py-2"
+                         placeholder="Alergias conocidas"
+                         value={formData.alergias}
+                         onChange={(e) => setFormData({ ...formData, alergias: e.target.value })} />
+                  <textarea rows="3" className="w-full border rounded px-3 py-2"
+                            placeholder="Preocupaciones principales del paciente"
+                            value={formData.preocupaciones}
+                            onChange={(e) => setFormData({ ...formData, preocupaciones: e.target.value })} />
+                </div>
+              </div>
+
+              {/* BOTONES */}
+              <div className="flex gap-3">
+                <button type="submit" className="flex-1 bg-blue-600 text-white py-3 rounded-lg font-semibold hover:bg-blue-700">
+                  💾 Guardar Paciente Completo
+                </button>
+                <button type="button" onClick={() => setActiveView('home')}
+                        className="px-8 border-2 rounded-lg hover:bg-gray-100 font-semibold">
+                  Cancelar
+                </button>
+              </div>
+            </form>
+          </div>
+        );
+      };
+
+      const SimulationView = () => {
+        return (
+          <div className="max-w-4xl mx-auto p-4">
+            <div className="mb-6">
+              <h2 className="text-2xl font-bold flex items-center gap-2">
+                <span className="text-green-600">▶️</span>
+                Simulación en Curso
+              </h2>
+              <div className="mt-3 p-4 bg-gradient-to-r from-blue-50 to-purple-50 rounded-lg border-2 border-blue-200">
+                <div className="flex justify-between items-start">
+                  <div>
+                    <p className="font-bold text-lg">{currentSession.patient.nombre}</p>
+                    <p className="text-sm text-gray-600">{currentSession.patient.edad} años • {currentSession.patient.genero}</p>
+                    <p className="text-sm mt-1"><span className="font-semibold">Motivo:</span> {currentSession.patient.motivoConsulta}</p>
+                  </div>
+                  <div className="text-right text-sm text-gray-600">
+                    <p>⏱️ {Math.max(0, Math.floor(((new Date()) - currentSession.startTime) / 1000 / 60))} min</p>
+                    <p>💬 {Math.floor(conversation.length / 2)} intercambios</p>
+                  </div>
+                </div>
+
+                {currentSession.patient.cif?.funcionesCorporales?.deficitsCognitivos?.memoria === 'Deteriorada' && (
+                  <div className="mt-2 p-2 bg-yellow-100 border border-yellow-300 rounded text-xs">
+                    ⚠️ <strong>Alerta:</strong> Paciente con déficit de memoria
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="bg-white border-2 rounded-lg p-4 mb-4 h-96 overflow-y-auto shadow-inner">
+              {conversation.length === 0 && (
+                <div className="h-full flex items-center justify-center text-gray-400">
+                  <div className="text-center">
+                    <div className="mx-auto mb-2 opacity-50 text-5xl">🎤</div>
+                    <p>Presiona el botón de micrófono para comenzar la entrevista</p>
+                  </div>
+                </div>
+              )}
+
+              {conversation.map((msg, idx) => (
+                <div key={idx} className={\`mb-4 \${msg.role === 'doctor' ? 'text-right' : 'text-left'}\`}>
+                  <div className={\`inline-block max-w-md px-4 py-3 rounded-lg \${msg.role === 'doctor' 
+                        ? 'bg-blue-600 text-white rounded-br-none' 
+                        : 'bg-gray-200 text-gray-800 rounded-bl-none'}\`}>
+                    <p className="text-xs font-semibold mb-1 opacity-75">
+                      {msg.role === 'doctor' ? '👨‍⚕️ Tú' : \`👤 \${currentSession.patient.nombre}\`}
+                    </p>
+                    <p className="text-sm">{msg.content}</p>
+                    <p className="text-xs opacity-60 mt-1">
+                      {new Date(msg.timestamp).toLocaleTimeString('es-ES', {hour: '2-digit', minute: '2-digit'})}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="bg-gray-50 p-4 rounded-lg border mb-4">
+              <div className="grid grid-cols-4 gap-2 text-center text-sm">
+                <div className="bg-white p-2 rounded">
+                  <div className="font-bold text-blue-600">{sessionMetrics.questionCount}</div>
+                  <div className="text-xs text-gray-600">Preguntas</div>
+                </div>
+                <div className="bg-white p-2 rounded">
+                  <div className="font-bold text-green-600">{sessionMetrics.empathyMarkers}</div>
+                  <div className="text-xs text-gray-600">Empatía</div>
+                </div>
+                <div className="bg-white p-2 rounded">
+                  <div className="font-bold text-purple-600">{sessionMetrics.activeListeningMarkers}</div>
+                  <div className="text-xs text-gray-600">Escucha</div>
+                </div>
+                <div className="bg-white p-2 rounded">
+                  <div className="font-bold text-orange-600">{sessionMetrics.technicalTerms}</div>
+                  <div className="text-xs text-gray-600">Tecnicismos</div>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex gap-3">
+              <button
+                onClick={isListening ? stopListening : startListening}
+                disabled={!currentSession}
+                className={\`flex-1 py-4 rounded-lg font-bold text-lg flex items-center justify-center gap-3 transition-all \${isListening 
+                      ? 'bg-red-600 text-white hover:bg-red-700 animate-pulse' 
+                      : 'bg-blue-600 text-white hover:bg-blue-700'}\`}
+              >
+                {isListening ? '⏺️ Grabando... (toca para detener)' : '🎤 Presiona para Hablar'}
+              </button>
+
+              <button
+                onClick={() => {
+                  const evalRes = calculateProfessionalEvaluation(conversation);
+                  setEvaluation(evalRes);
+                  setActiveView('evaluation');
+                }}
+                disabled={conversation.length < 4}
+                className="px-8 py-4 bg-green-600 text-white rounded-lg font-bold hover:bg-green-700 disabled:bg-gray-400"
+              >
+                📊 Finalizar y Evaluar
+              </button>
+            </div>
+
+            {transcript && (
+              <div className="mt-4 p-3 bg-blue-50 rounded-lg border border-blue-200">
+                <p className="text-sm text-gray-600 font-semibold">Último mensaje detectado:</p>
+                <p className="mt-1">{transcript}</p>
+              </div>
+            )}
+          </div>
+        );
+      };
+
+      const EvaluationView = () => {
+        if (!evaluation) return null;
+
+        const getColorForScore = (score) => {
+          if (score >= 3.5) return 'text-green-600 bg-green-50 border-green-200';
+          if (score >= 2.5) return 'text-blue-600 bg-blue-50 border-blue-200';
+          if (score >= 1.5) return 'text-yellow-600 bg-yellow-50 border-yellow-200';
+          return 'text-red-600 bg-red-50 border-red-200';
+        };
+
+        const getNivelColor = (nivel) => {
+          const colors = {
+            'Excelente': 'bg-gradient-to-r from-green-600 to-emerald-600',
+            'Adecuado': 'bg-gradient-to-r from-blue-600 to-indigo-600',
+            'Básico': 'bg-gradient-to-r from-yellow-600 to-orange-600',
+            'Insuficiente': 'bg-gradient-to-r from-red-600 to-rose-600'
+          };
+          return colors[nivel] || 'bg-gray-600';
+        };
+
+        return (
+          <div className="max-w-4xl mx-auto p-4">
+            <h2 className="text-3xl font-bold mb-6">📈 Evaluación de Desempeño Profesional</h2>
+
+            {/* PUNTUACIÓN GLOBAL */}
+            <div className={\`\${getNivelColor(evaluation.nivel)} text-white p-8 rounded-lg shadow-lg mb-6\`}>
+              <div className="text-center">
+                <div className="text-6xl font-bold mb-2">{evaluation.totalScore}/20</div>
+                <div className="text-2xl font-semibold mb-3">{evaluation.nivel}</div>
+                <div className="flex justify-center gap-8 text-sm">
+                  <div>
+                    <div className="font-bold text-xl">{evaluation.conversationLength}</div>
+                    <div>Mensajes totales</div>
+                  </div>
+                  <div>
+                    <div className="font-bold text-xl">{evaluation.duration} min</div>
+                    <div>Duración</div>
+                  </div>
+                  <div>
+                    <div className="font-bold text-xl">{evaluation.metrics.questionCount}</div>
+                    <div>Preguntas realizadas</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* MÉTRICAS DE COMUNICACIÓN */}
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+              <div className="bg-green-50 border-2 border-green-200 rounded-lg p-4 text-center">
+                <div className="text-3xl font-bold text-green-600">{evaluation.metrics.empathyMarkers}</div>
+                <div className="text-sm text-gray-700 font-semibold">Marcadores de Empatía</div>
+                <div className="text-xs text-gray-500 mt-1">
+                  {evaluation.metrics.empathyMarkers >= 5 ? '✅ Excelente' :
+                   evaluation.metrics.empathyMarkers >= 3 ? '⚠️ Aceptable' : '❌ Insuficiente'}
+                </div>
+              </div>
+
+              <div className="bg-purple-50 border-2 border-purple-200 rounded-lg p-4 text-center">
+                <div className="text-3xl font-bold text-purple-600">{evaluation.metrics.activeListeningMarkers}</div>
+                <div className="text-sm text-gray-700 font-semibold">Escucha Activa</div>
+                <div className="text-xs text-gray-500 mt-1">
+                  {evaluation.metrics.activeListeningMarkers >= 4 ? '✅ Excelente' :
+                   evaluation.metrics.activeListeningMarkers >= 2 ? '⚠️ Aceptable' : '❌ Insuficiente'}
+                </div>
+              </div>
+
+              <div className="bg-orange-50 border-2 border-orange-200 rounded-lg p-4 text-center">
+                <div className="text-3xl font-bold text-orange-600">{evaluation.metrics.technicalTerms}</div>
+                <div className="text-sm text-gray-700 font-semibold">Tecnicismos Usados</div>
+                <div className="text-xs text-gray-500 mt-1">
+                  {evaluation.metrics.technicalTerms <= 2 ? '✅ Lenguaje apropiado' :
+                   evaluation.metrics.technicalTerms <= 5 ? '⚠️ Moderado' : '❌ Excesivo'}
+                </div>
+              </div>
+            </div>
+
+            {/* EVALUACIÓN POR DIMENSIONES */}
+            <div className="space-y-4 mb-6">
+              <h3 className="text-xl font-bold">Evaluación por Dimensiones (Rúbrica Profesional)</h3>
+
+              {evaluation.dimensionScores.map((score, idx) => (
+                <div key={idx} className={\`border-2 rounded-lg p-5 \${getColorForScore(score.score)}\`}>
+                  <div className="flex justify-between items-start mb-3">
+                    <div className="flex-1">
+                      <h4 className="font-bold text-lg">{score.dimension}</h4>
+                      <p className="text-sm opacity-80 mt-1">{score.feedback}</p>
+                    </div>
+                    <div className="text-right ml-4">
+                      <div className="text-3xl font-bold">{score.score}/4</div>
+                      <div className="text-xs font-semibold">
+                        {score.score === 4 ? 'Excelente' :
+                         score.score === 3 ? 'Bueno' :
+                         score.score === 2 ? 'Básico' :
+                         score.score === 1 ? 'Insuficiente' : 'No evidenciado'}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="w-full bg-gray-200 rounded-full h-3 overflow-hidden">
+                    <div
+                      className={\`h-3 rounded-full transition-all \${score.score >= 3.5 ? 'bg-green-600' :
+                        score.score >= 2.5 ? 'bg-blue-600' :
+                        score.score >= 1.5 ? 'bg-yellow-600' : 'bg-red-600'}\`}
+                      style={{width: \`\${(score.score / 4) * 100}%\`}}/>
+                  </div>
+
+                  <div className="mt-2 text-xs font-mono opacity-70">
+                    Peso en evaluación: {(score.weight * 100).toFixed(0)}%
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {/* TRANSCRIPCIÓN COMPLETA */}
+            <div className="bg-white border-2 rounded-lg p-6 mb-6">
+              <h3 className="text-lg font-bold mb-4">🗒️ Transcripción Completa de la Consulta</h3>
+              <div className="space-y-3 max-h-96 overflow-y-auto bg-gray-50 p-4 rounded">
+                {conversation.map((msg, idx) => (
+                  <div key={idx} className={\`text-sm \${msg.role === 'doctor' ? 'text-blue-900' : 'text-gray-800'}\`}>
+                    <span className="font-bold">
+                      {msg.role === 'doctor' ? '👨‍⚕️ Doctor: ' : '👤 Paciente: '}
+                    </span>
+                    <span>{msg.content}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* BOTONES DE ACCIÓN */}
+            <div className="flex gap-3">
+              <button
+                onClick={() => {
+                  const texto = \`EVALUACIÓN DE DESEMPEÑO CLÍNICO
+Paciente: \${currentSession.patient.nombre}
+Fecha: \${new Date().toLocaleDateString('es-ES')}
+Puntuación: \${evaluation.totalScore}/20 (\${evaluation.nivel})
+
+DIMENSIONES:
+\${evaluation.dimensionScores.map(d => \`- \${d.dimension}: \${d.score}/4\`).join('\\n')}
+
+MÉTRICAS:
+- Preguntas realizadas: \${evaluation.metrics.questionCount}
+- Marcadores de empatía: \${evaluation.metrics.empathyMarkers}
+- Escucha activa: \${evaluation.metrics.activeListeningMarkers}
+- Tecnicismos: \${evaluation.metrics.technicalTerms}
+
+TRANSCRIPCIÓN:
+\${conversation.map(m => \`\${m.role === 'doctor' ? 'Doctor' : 'Paciente'}: \${m.content}\`).join('\\n')}
+\`;
+                  const blob = new Blob([texto], { type: 'text/plain' });
+                  const url = URL.createObjectURL(blob);
+                  const a = document.createElement('a');
+                  a.href = url;
+                  a.download = \`evaluacion_\${currentSession.patient.nombre}_\${Date.now()}.txt\`;
+                  a.click();
+                }}
+                className="flex-1 bg-purple-600 text-white py-3 rounded-lg font-semibold hover:bg-purple-700"
+              >
+                💾 Exportar Evaluación
+              </button>
+
+              <button
+                onClick={() => {
+                  setCurrentSession(null);
+                  setConversation([]);
+                  setEvaluation(null);
+                  setSessionMetrics({
+                    startTime: null,
+                    questionCount: 0,
+                    empathyMarkers: 0,
+                    technicalTerms: 0,
+                    activeListeningMarkers: 0
+                  });
+                  setActiveView('home');
+                }}
+                className="px-8 py-3 border-2 border-gray-300 rounded-lg hover:bg-gray-100 font-semibold"
+              >
+                ⬅️ Volver al Inicio
+              </button>
+            </div>
+          </div>
+        );
+      };
+
+      const HomeView = () => {
+        const [selectedPatient, setSelectedPatient] = useState(null);
+
+        const startSimulation = () => {
+          if (selectedPatient) {
+            setCurrentSession({ patient: selectedPatient, startTime: new Date() });
+            setConversation([]);
+            setEvaluation(null);
+            setSessionMetrics({
+              startTime: new Date(),
+              questionCount: 0,
+              empathyMarkers: 0,
+              technicalTerms: 0,
+              activeListeningMarkers: 0
+            });
+            setActiveView('simulation');
+          }
+        };
+
+        const deletePatient = (id) => {
+          const updated = patients.filter(p => p.id !== id);
+          setPatients(updated);
+          localStorage.setItem('patientsProCIF', JSON.stringify(updated));
+          if (selectedPatient?.id === id) setSelectedPatient(null);
+        };
+
+        return (
+          <div className="max-w-6xl mx-auto p-4">
+            <div className="text-center mb-8">
+              <h1 className="text-4xl font-bold mb-2 bg-gradient-to-r from-blue-600 to-purple-600 bg-clip-text text-transparent">
+                SimuPatient Pro
+              </h1>
+              <p className="text-gray-600">Sistema Avanzado de Simulación de Pacientes • Modelo CIF Completo</p>
+            </div>
+
+            <div className="border-2 border-blue-200 rounded-lg p-6 bg-white mb-6">
+              <div className="flex justify-between items-center mb-4">
+                <h2 className="text-2xl font-bold">🧑‍⚕️ Pacientes Disponibles</h2>
+                <button
+                  onClick={() => setActiveView('createPatient')}
+                  className="flex items-center gap-2 bg-blue-600 text-white px-6 py-3 rounded-lg hover:bg-blue-700 font-semibold"
+                >
+                  ➕ Crear Paciente CIF
+                </button>
+              </div>
+
+              <div className="space-y-3 max-h-96 overflow-y-auto">
+                {patients.map(patient => (
+                  <div
+                    key={patient.id}
+                    onClick={() => setSelectedPatient(patient)}
+                    className={\`p-4 border-2 rounded-lg cursor-pointer hover:shadow-md transition-all \${selectedPatient?.id === patient.id
+                      ? 'border-blue-600 bg-blue-50 shadow-md' : 'border-gray-200 hover:border-blue-300'}\`}
+                  >
+                    <div className="flex justify-between items-start">
+                      <div className="flex-1">
+                        <p className="font-bold text-lg">{patient.nombre}</p>
+                        <p className="text-sm text-gray-600">{patient.edad} años • {patient.genero}</p>
+                        <p className="text-sm mt-1 text-gray-700">{patient.motivoConsulta}</p>
+
+                        <div className="flex gap-2 mt-2 flex-wrap">
+                          {patient.cif?.condicionesSalud?.diagnosticoPrincipal && (
+                            <span className="text-xs bg-red-100 text-red-700 px-2 py-1 rounded">
+                              {patient.cif.condicionesSalud.diagnosticoPrincipal}
+                            </span>
+                          )}
+                          {patient.cif?.funcionesCorporales?.deficitsCognitivos?.memoria &&
+                           patient.cif.funcionesCorporales.deficitsCognitivos.memoria !== 'Normal' && (
+                            <span className="text-xs bg-purple-100 text-purple-700 px-2 py-1 rounded">
+                              Déficit cognitivo
+                            </span>
+                          )}
+                          {patient.cif?.funcionesCorporales?.deficitsNeuromotores?.marcha &&
+                           patient.cif.funcionesCorporales.deficitsNeuromotores.marcha !== 'Normal' && (
+                            <span className="text-xs bg-green-100 text-green-700 px-2 py-1 rounded">
+                              Alteración motora
+                            </span>
+                          )}
+                          {patient.cif?.factoresPersonales?.estadoEmocional === 'Ansioso' && (
+                            <span className="text-xs bg-yellow-100 text-yellow-700 px-2 py-1 rounded">
+                              Ansioso
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (window.confirm(\`¿Eliminar a \${patient.nombre}?\`)) {
+                            deletePatient(patient.id);
+                          }
+                        }}
+                        className="text-red-600 hover:text-red-800 p-2"
+                        title="Eliminar"
+                      >
+                        ✖️
+                      </button>
+                    </div>
+                  </div>
+                ))}
+
+                {patients.length === 0 && (
+                  <div className="text-center py-12 text-gray-500">
+                    <div className="mx-auto mb-4 opacity-30 text-6xl">🧑‍⚕️</div>
+                    <p className="text-lg font-semibold">No hay pacientes creados</p>
+                    <p className="text-sm">Crea tu primer paciente con el modelo CIF completo</p>
+                  </div>
+                )}
+              </div>
+            </div>
+
+            <div className="bg-gradient-to-r from-purple-600 via-blue-600 to-teal-600 text-white p-8 rounded-lg shadow-lg">
+              <h3 className="text-2xl font-bold mb-3">🎯 Iniciar Simulación Clínica</h3>
+              <p className="mb-4 opacity-90">
+                Selecciona un paciente para comenzar una entrevista clínica interactiva.
+                El sistema evaluará tu desempeño según la rúbrica profesional integrada.
+              </p>
+              <button
+                onClick={startSimulation}
+                disabled={!selectedPatient}
+                className={\`flex items-center gap-3 px-8 py-4 rounded-lg font-bold text-lg transition-all \${selectedPatient
+                    ? 'bg-white text-purple-600 hover:bg-gray-100 hover:scale-105 shadow-lg'
+                    : 'bg-gray-400 text-gray-200 cursor-not-allowed'}\`}
+              >
+                ▶️ {selectedPatient ? \`Iniciar con \${selectedPatient.nombre}\` : 'Selecciona un paciente'}
+              </button>
+            </div>
+
+            <div className="mt-8 grid md:grid-cols-3 gap-4">
+              <div className="bg-blue-50 border-2 border-blue-200 rounded-lg p-5">
+                <h4 className="font-bold text-blue-900 mb-2">🧠 Modelo CIF Completo</h4>
+                <p className="text-sm text-gray-700">
+                  Perfiles basados en la Clasificación Internacional del Funcionamiento,
+                  incluyendo déficits cognitivos, neuromotores y sensoperceptivos.
+                </p>
+              </div>
+
+              <div className="bg-green-50 border-2 border-green-200 rounded-lg p-5">
+                <h4 className="font-bold text-green-900 mb-2">📋 Rúbrica Profesional</h4>
+                <p className="text-sm text-gray-700">
+                  Evaluación automática en 5 dimensiones: comunicación terapéutica,
+                  exploración, razonamiento clínico, lenguaje y cierre.
+                </p>
+              </div>
+
+              <div className="bg-purple-50 border-2 border-purple-200 rounded-lg p-5">
+                <h4 className="font-bold text-purple-900 mb-2">🎙️ Interacción por Voz</h4>
+                <p className="text-sm text-gray-700">
+                  Conversación natural usando reconocimiento de voz.
+                  El paciente responde según su perfil y condición.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-6 p-5 bg-yellow-50 border-2 border-yellow-200 rounded-lg">
+              <h4 className="font-semibold text-yellow-900 mb-3">📚 Instrucciones de Uso</h4>
+              <ol className="text-sm text-yellow-800 space-y-2 list-decimal list-inside">
+                <li><strong>Crear Paciente:</strong> Completa el formulario CIF con todos los déficits y características del caso</li>
+                <li><strong>Seleccionar:</strong> Elige el paciente con el que deseas practicar</li>
+                <li><strong>Simular:</strong> Presiona "Hablar" y comienza la entrevista clínica</li>
+                <li><strong>Interactuar:</strong> El paciente responderá según su perfil (déficits cognitivos, emocionales, etc.)</li>
+                <li><strong>Evaluar:</strong> Al finalizar, recibirás puntuación detallada y recomendaciones</li>
+              </ol>
+            </div>
+          </div>
+        );
+      };
+
+      // ----- Layout principal -----
+      return (
+        <div className="min-h-screen">
+          <nav className="bg-white shadow-md border-b-2 border-blue-600">
+            <div className="max-w-6xl mx-auto px-4 py-4 flex justify-between items-center">
+              <div className="flex items-center gap-3">
+                <div className="bg-blue-600 text-white p-2 rounded-lg">🧠</div>
+                <div>
+                  <h1 className="text-xl font-bold text-gray-800">SimuPatient Pro</h1>
+                  <p className="text-xs text-gray-600">Sistema CIF + Rúbrica Profesional</p>
+                </div>
+              </div>
+              <button
+                onClick={() => setActiveView('home')}
+                className={\`flex items-center gap-2 px-4 py-2 rounded-lg font-semibold \${activeView === 'home'
+                    ? 'bg-blue-100 text-blue-700' : 'text-gray-600 hover:bg-gray-100'}\`}
+              >
+                🏠 Inicio
+              </button>
+            </div>
+          </nav>
+
+          <main className="py-6">
+            {activeView === 'home' && <HomeView />}
+            {activeView === 'createPatient' && <PatientFormCIF />}
+            {activeView === 'simulation' && <SimulationView />}
+            {activeView === 'evaluation' && <EvaluationView />}
+          </main>
+
+          <footer className="bg-white border-t-2 border-gray-200 mt-12 py-6">
+            <div className="max-w-6xl mx-auto px-4 text-center">
+              <p className="text-gray-700 font-semibold">SimuPatient Pro - Sistema Avanzado de Simulación Clínica</p>
+              <p className="text-sm text-gray-500 mt-1">
+                Modelo CIF completo • Rúbrica profesional integrada • Interacción por voz
+              </p>
+              <p className="text-xs text-gray-400 mt-2">
+                Compatible con Chrome, Edge y Safari • Requiere micrófono
+              </p>
+            </div>
+          </footer>
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(<PatientSimulatorPro />);
+  </script>
+</body>
+</html>
